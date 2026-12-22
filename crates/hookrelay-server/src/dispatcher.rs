@@ -159,44 +159,45 @@ impl Dispatcher {
     async fn execute_one(&self, job: ClaimedDelivery) {
         let now_instant = Instant::now();
 
-        // Check per-endpoint circuit breaker before touching the network.
-        {
-            let mut entry = self
-                .breakers
-                .entry(job.endpoint_id)
-                .or_insert_with(|| CircuitBreaker::new(self.cfg.circuit));
-            if !entry.allow(now_instant) {
-                let defer_secs =
-                    i64::try_from(self.cfg.circuit.cooldown.as_secs().max(1)).unwrap_or(1);
-                let _ = self
-                    .store
-                    .defer_delivery(
-                        job.id,
-                        Utc::now() + ChronoDuration::seconds(defer_secs),
-                        "circuit open",
-                    )
-                    .await;
-                return;
-            }
+        // Each check holds a lock on its map entry only for the length of its statement.
+        // Holding one across the `.await` below would block every other delivery to the
+        // same endpoint on a worker thread, and once all workers block, the server stops.
+        let circuit_allows = self
+            .breakers
+            .entry(job.endpoint_id)
+            .or_insert_with(|| CircuitBreaker::new(self.cfg.circuit))
+            .allow(now_instant);
+        if !circuit_allows {
+            let defer_secs = i64::try_from(self.cfg.circuit.cooldown.as_secs().max(1)).unwrap_or(1);
+            let _ = self
+                .store
+                .defer_delivery(
+                    job.id,
+                    Utc::now() + ChronoDuration::seconds(defer_secs),
+                    "circuit open",
+                )
+                .await;
+            return;
         }
 
-        // Check per-endpoint token bucket.
-        {
-            let mut bucket = self.buckets.entry(job.endpoint_id).or_insert_with(|| {
+        let rate_allows = self
+            .buckets
+            .entry(job.endpoint_id)
+            .or_insert_with(|| {
                 TokenBucket::new(job.rate_limit_rps, job.rate_limit_rps.max(1.0), now_instant)
-            });
-            if !bucket.try_acquire(now_instant) {
-                self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
-                let _ = self
-                    .store
-                    .defer_delivery(
-                        job.id,
-                        Utc::now() + ChronoDuration::milliseconds(200),
-                        "rate limited",
-                    )
-                    .await;
-                return;
-            }
+            })
+            .try_acquire(now_instant);
+        if !rate_allows {
+            self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+            let _ = self
+                .store
+                .defer_delivery(
+                    job.id,
+                    Utc::now() + ChronoDuration::milliseconds(200),
+                    "rate limited",
+                )
+                .await;
+            return;
         }
 
         let attempt_no = job.attempts_done.saturating_add(1);

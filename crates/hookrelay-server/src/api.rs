@@ -14,6 +14,7 @@ use hookrelay_core::ssrf::validate_target_url;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subtle::ConstantTimeEq;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -91,15 +92,20 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// `true` if `authorization` is `Bearer <expected>`, compared in constant time so the
+/// response time does not reveal how much of a guessed key was right.
+fn bearer_matches(expected: &str, authorization: Option<&str>) -> bool {
+    authorization
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|supplied| bool::from(supplied.as_bytes().ct_eq(expected.as_bytes())))
+}
+
 fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     let Some(expected) = state.api_key.as_deref() else {
         return Ok(());
     };
-    let supplied = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    if supplied == Some(expected) {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    if bearer_matches(expected, authorization) {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -413,4 +419,29 @@ async fn replay_dlq(
     check_auth(&state, &headers)?;
     let replayed = state.store.replay_endpoint_dlq(id).await?;
     Ok(Json(serde_json::json!({ "replayed": replayed })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bearer_matches;
+
+    #[test]
+    fn bearer_token_must_match_exactly() {
+        assert!(bearer_matches("dev-secret", Some("Bearer dev-secret")));
+        for header in [
+            None,
+            Some(""),
+            Some("dev-secret"),
+            Some("Bearer "),
+            Some("Bearer dev-secre"),
+            Some("Bearer dev-secret2"),
+            Some("Bearer Dev-secret"),
+            Some("bearer dev-secret"),
+        ] {
+            assert!(
+                !bearer_matches("dev-secret", header),
+                "{header:?} was accepted"
+            );
+        }
+    }
 }

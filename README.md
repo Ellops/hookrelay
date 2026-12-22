@@ -62,7 +62,7 @@ hookrelay verify-sig --secret whsec_... --header "t=...,v1=..." --payload-file b
 | `GET` | `/health` | Liveness check (`status`, `version`). |
 | `GET` | `/metrics` | Prometheus text exposition (`hookrelay_events_ingested_total`, `hookrelay_deliveries_total`, `hookrelay_circuit_open_total`, `hookrelay_rate_limited_total`, latency histogram). |
 | `POST` / `GET` | `/v1/endpoints` | Register or list endpoints (secrets never returned on `GET`). |
-| `GET` / `PATCH` / `DELETE` | `/v1/endpoints/{id}` | Inspect, update (`description`, `event_types`, `enabled`, `rate_limit_rps`), or delete. |
+| `GET` / `PATCH` / `DELETE` | `/v1/endpoints/{id}` | Inspect, update (`description`, `event_types`, `enabled`, `rate_limit_rps`), or delete. Disabling pauses the endpoint's deliveries, retries included; they resume when it is enabled again. |
 | `POST` | `/v1/endpoints/{id}/rotate-secret` | Rotate signing secret (`keep_previous` emits dual `v1=` tags). |
 | `POST` | `/v1/endpoints/{id}/replay-dlq` | Bulk re-queue all `dead_letter` deliveries for an endpoint. |
 | `POST` | `/v1/events` | Ingest and fan out an event atomically (`Idempotency-Key` supported). |

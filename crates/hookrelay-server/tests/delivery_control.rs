@@ -169,3 +169,42 @@ fn names_that_resolve_to_private_addresses_are_not_contacted() {
         }
     });
 }
+
+#[test]
+fn disabling_an_endpoint_pauses_its_retries_until_it_is_enabled_again() {
+    run_with_deadline(30, || async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = format!("sqlite://{}", tmp.path().join("pause.sqlite").display());
+        let store = Store::connect(&db, 4).await.unwrap();
+        let (url, hits) = receiver(StatusCode::INTERNAL_SERVER_ERROR).await;
+        let ep = store
+            .create_endpoint(&url, None, &["t".to_string()], "whsec_test", 20.0)
+            .await
+            .unwrap();
+        let _stop = start(&store, true);
+        store.ingest_event("t", "{}", None).await.unwrap();
+        assert_eq!(wait_for(&hits, 1, Duration::from_secs(10)).await, 1);
+
+        // Retries come about 1 s and then 2 s apart; none may arrive while disabled.
+        store
+            .update_endpoint(ep.id, None, None, Some(false), None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "a disabled endpoint got a retry"
+        );
+
+        store
+            .update_endpoint(ep.id, None, None, Some(true), None)
+            .await
+            .unwrap();
+        let got = wait_for(&hits, 2, Duration::from_secs(5)).await;
+        assert_eq!(
+            got, 2,
+            "the paused retry should resume once the endpoint is enabled"
+        );
+    });
+}

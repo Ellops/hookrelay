@@ -334,11 +334,14 @@ impl Store {
         let mut tx = self.pool.begin().await?;
 
         // Reclaim expired leases from crashed workers alongside due pending rows.
+        // Deliveries to a disabled endpoint wait until it is enabled again.
         let ids: Vec<String> = sqlx::query(
-            "SELECT id FROM deliveries
-             WHERE (status = 'pending' AND next_attempt_at <= ?)
-                OR (status = 'in_flight' AND lease_until IS NOT NULL AND lease_until <= ?)
-             ORDER BY next_attempt_at ASC
+            "SELECT d.id FROM deliveries d
+             JOIN endpoints ep ON ep.id = d.endpoint_id
+             WHERE ep.enabled = 1
+               AND ((d.status = 'pending' AND d.next_attempt_at <= ?)
+                 OR (d.status = 'in_flight' AND d.lease_until IS NOT NULL AND d.lease_until <= ?))
+             ORDER BY d.next_attempt_at ASC
              LIMIT ?",
         )
         .bind(&now_str)

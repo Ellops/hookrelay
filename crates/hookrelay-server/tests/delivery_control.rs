@@ -208,3 +208,37 @@ fn disabling_an_endpoint_pauses_its_retries_until_it_is_enabled_again() {
         );
     });
 }
+
+#[test]
+fn a_new_rate_limit_applies_without_a_restart() {
+    run_with_deadline(30, || async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = format!("sqlite://{}", tmp.path().join("rate.sqlite").display());
+        let store = Store::connect(&db, 4).await.unwrap();
+        let (url, hits) = receiver(StatusCode::OK).await;
+        let ep = store
+            .create_endpoint(&url, None, &["t".to_string()], "whsec_test", 1.0)
+            .await
+            .unwrap();
+        let _stop = start(&store, true);
+        store.ingest_event("t", "{}", None).await.unwrap();
+        assert_eq!(wait_for(&hits, 1, Duration::from_secs(10)).await, 1);
+
+        // At the old 1 per second, 20 more would need about 20 s.
+        store
+            .update_endpoint(ep.id, None, None, None, Some(1000.0))
+            .await
+            .unwrap();
+        for i in 0..20 {
+            store
+                .ingest_event("t", &format!("{{\"i\":{i}}}"), None)
+                .await
+                .unwrap();
+        }
+        let got = wait_for(&hits, 21, Duration::from_secs(4)).await;
+        assert_eq!(
+            got, 21,
+            "the raised limit should apply to the next deliveries"
+        );
+    });
+}

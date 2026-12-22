@@ -230,13 +230,14 @@ impl Dispatcher {
             return;
         }
 
-        let rate_allows = self
-            .buckets
-            .entry(job.endpoint_id)
-            .or_insert_with(|| {
+        let rate_allows = {
+            let mut bucket = self.buckets.entry(job.endpoint_id).or_insert_with(|| {
                 TokenBucket::new(job.rate_limit_rps, job.rate_limit_rps.max(1.0), now_instant)
-            })
-            .try_acquire(now_instant);
+            });
+            // The limit can change with PATCH, so use the one read with this delivery.
+            bucket.set_rate(job.rate_limit_rps, job.rate_limit_rps.max(1.0));
+            bucket.try_acquire(now_instant)
+        };
         if !rate_allows {
             self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
             let _ = self

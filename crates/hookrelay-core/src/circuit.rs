@@ -156,6 +156,14 @@ impl TokenBucket {
         }
     }
 
+    /// Applies a new rate and capacity, keeping the tokens already in the bucket
+    /// (at most the new capacity).
+    pub fn set_rate(&mut self, refill_per_sec: f64, capacity: f64) {
+        self.capacity = capacity.max(1.0);
+        self.refill_per_sec = refill_per_sec.max(0.1);
+        self.tokens = self.tokens.min(self.capacity);
+    }
+
     /// Attempts to consume one token at `now`. Returns `false` if throttled.
     pub fn try_acquire(&mut self, now: Instant) -> bool {
         let elapsed = now
@@ -222,5 +230,26 @@ mod tests {
         assert!(!bucket.try_acquire(t0));
         assert!(!bucket.try_acquire(t0 + Duration::from_millis(200)));
         assert!(bucket.try_acquire(t0 + Duration::from_millis(600)));
+    }
+
+    #[test]
+    fn token_bucket_takes_a_new_rate_and_keeps_its_tokens() {
+        let t0 = Instant::now();
+        let mut bucket = TokenBucket::new(1.0, 1.0, t0);
+        assert!(bucket.try_acquire(t0));
+        bucket.set_rate(100.0, 100.0);
+        // Empty when the rate changed, so it refills at the new rate: 1 token per 10 ms.
+        assert!(!bucket.try_acquire(t0));
+        assert!(bucket.try_acquire(t0 + Duration::from_millis(20)));
+        assert!(bucket.try_acquire(t0 + Duration::from_millis(20)));
+
+        let mut full = TokenBucket::new(50.0, 50.0, t0);
+        full.set_rate(2.0, 2.0);
+        assert!(full.try_acquire(t0));
+        assert!(full.try_acquire(t0));
+        assert!(
+            !full.try_acquire(t0),
+            "lowering the capacity drops the extra tokens"
+        );
     }
 }

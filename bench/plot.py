@@ -37,7 +37,7 @@ def main() -> None:
     )
 
     states = ["Before fix\n(SQLITE_BUSY)", "After fix\n(write_guard + NORMAL)"]
-    thr = [329.4, 561.7]
+    thr = [331.8, 550.4]
     bars = ax_thr.bar([0, 1], thr, width=0.52, color=[RED, GREEN])
     for bar, val in zip(bars, thr):
         ax_thr.text(bar.get_x() + bar.get_width() / 2, val + 12, f"{val:.1f}/s", ha="center", color=INK, fontweight="bold", fontsize=9)
@@ -47,11 +47,11 @@ def main() -> None:
     ax_thr.set_title("Throughput (2,000 events @ 32)", loc="left", color=INK, fontsize=10.5, pad=6)
 
     pcts = ["p50", "p95", "p99"]
-    before = [2113.94, 2855.86, 2904.68]
-    after = [3.89, 10.25, 14.58]
+    before = [1639.67, 2833.33, 2844.68]
+    after = [3.93, 9.81, 15.13]
     x = np.arange(len(pcts))
     w = 0.34
-    b1 = ax_lat.bar(x - w / 2, before, width=w, color=RED, label="Before fix (deadlocks)")
+    b1 = ax_lat.bar(x - w / 2, before, width=w, color=RED, label="Before fix (database is locked)")
     b2 = ax_lat.bar(x + w / 2, after, width=w, color=BLUE, label="After fix (0 errors)")
     for bar, val in zip(b1, before):
         ax_lat.text(bar.get_x() + bar.get_width() / 2, val * 1.12, f"{val:,.0f} ms", ha="center", fontsize=7.5, color=INK_2)
@@ -61,11 +61,11 @@ def main() -> None:
     ax_lat.set_ylim(1, 12000)
     ax_lat.set_xticks(x, pcts)
     style(ax_lat, "end-to-end latency (ms, log scale)")
-    ax_lat.set_title("Tail Latency Collapse (543× lower p50)", loc="left", color=INK, fontsize=10.5, pad=6)
+    ax_lat.set_title("Tail Latency Collapse (417× lower p50)", loc="left", color=INK, fontsize=10.5, pad=6)
     ax_lat.legend(frameon=False, loc="upper left", fontsize=8, labelcolor=INK_2)
 
     fig.suptitle(
-        "hookrelay: serializing SQLite WAL writes eliminated SQLITE_BUSY deadlocks",
+        "hookrelay: serializing SQLite WAL writes eliminated SQLITE_BUSY errors",
         x=0.06,
         ha="left",
         color=INK,
@@ -75,7 +75,7 @@ def main() -> None:
     fig.text(
         0.06,
         0.01,
-        "Windows 11 AMD64, loopback HTTP, 100% HMAC-SHA256 verified (2,000/2,000)  |  source: bench/results.md",
+        "Windows 11 AMD64, Ryzen 3 3200G, median of 5 runs (2026-12-22), loopback HTTP, 2,000/2,000 HMAC verified  |  source: bench/results.md",
         color=INK_2,
         fontsize=8,
     )

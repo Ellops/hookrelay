@@ -4,7 +4,7 @@ An async Rust webhook and event delivery engine built with **Axum 0.8**, **Tokio
 
 `#![forbid(unsafe_code)]` across all three crates.
 
-![hookrelay before and after SQLite write_guard fix showing 561.7 deliveries/s and 3.89 ms p50 latency](docs/bench.png)
+![hookrelay before and after the SQLite write_guard fix: 331.8 vs 550.4 deliveries/s, p50 1,640 ms vs 3.93 ms](docs/bench.png)
 
 *Regenerate the chart with `python bench/plot.py`.*
 
@@ -72,14 +72,14 @@ hookrelay verify-sig --secret whsec_... --header "t=...,v1=..." --payload-file b
 
 ## Measured Performance
 
-Measured on Windows 11 (AMD64) using `hookrelay bench` over loopback HTTP with SQLite WAL persistence and 100% HMAC-SHA256 verification on the receiver side. Full before/after analysis is in [`bench/results.md`](bench/results.md).
+Measured on Windows 11 (AMD64), Ryzen 3 3200G, on 2026-12-22 with `hookrelay bench`: loopback HTTP, SQLite WAL persistence, and every signature verified by the receiver. Each figure is the median of 5 runs. The bench ingests events one at a time and sets the endpoint's rate limit to 100,000/s, so the rate is set by SQLite commits (about 1.8 ms each), not by the dispatcher, and latency runs from ingest to receipt. Other load on the PC moves the rate a lot: single runs on the same day ranged from about 380/s to 570/s. Full before/after analysis is in [`bench/results.md`](bench/results.md).
 
 | Events | Concurrency | HMAC Verified | Total Time | Deliveries/s | p50 | p95 | p99 | Max |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 16 | 1,000 / 1,000 | 1,771.8 ms | **564.4/s** | **3.88 ms** | 11.38 ms | 15.79 ms | 26.97 ms |
-| 2,000 | 32 | 2,000 / 2,000 | 3,560.4 ms | **561.7/s** | **3.89 ms** | 10.25 ms | 14.58 ms | 33.83 ms |
+| 1,000 | 16 | 1,000 / 1,000 | 1,783.7 ms | **560.6/s** | **3.89 ms** | 11.43 ms | 22.79 ms | 37.98 ms |
+| 2,000 | 32 | 2,000 / 2,000 | 3,633.5 ms | **550.4/s** | **3.93 ms** | 9.81 ms | 15.13 ms | 28.94 ms |
 
-Serializing SQLite writes via an in-process `write_guard` eliminated `SQLITE_BUSY` upgrade deadlocks discovered during the initial benchmark run, lifting throughput from `329.4/s` to `561.7/s` and cutting `p50` end-to-end latency from `2,113.94 ms` to `3.89 ms`.
+Serializing SQLite writes with an in-process `write_guard` removed the `SQLITE_BUSY` errors found in the first benchmark run (414 "database is locked" errors in one 2,000-event run of the prototype). Re-measured against that prototype on the same day, throughput went from `331.8/s` to `550.4/s` and `p50` latency from `1,639.67 ms` to `3.93 ms`.
 
 ## Verification
 
@@ -89,7 +89,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Covers unit tests, `proptest` signature tamper & backoff bounds properties, SSRF blocking, `Retry-After` retries, dual-secret rotation, idempotent event deduplication, DLQ routing & bulk replay, and Prometheus metric output.
+Covers unit tests, `proptest` signature tamper & backoff bounds properties, SSRF blocking (including names that resolve to private addresses), `Retry-After` retries, dual-secret rotation, idempotent event deduplication, DLQ routing & bulk replay, Prometheus metric output, a burst above an endpoint's rate limit, a rate limit changed with `PATCH`, and pausing a disabled endpoint. The delivery tests run the server with a deadline, so a hang fails the test instead of blocking `cargo test`.
 
 ## Limits
 

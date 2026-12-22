@@ -54,7 +54,12 @@ enum Commands {
         #[arg(long, env = "HOOKRELAY_API_KEY")]
         api_key: Option<String>,
         /// Allow loopback/private webhook target URLs (for local development only).
-        #[arg(long, env = "HOOKRELAY_ALLOW_PRIVATE_TARGETS")]
+        /// The variable takes 1/0, true/false, yes/no or on/off.
+        #[arg(
+            long,
+            env = "HOOKRELAY_ALLOW_PRIVATE_TARGETS",
+            value_parser = clap::builder::BoolishValueParser::new()
+        )]
         allow_private_targets: bool,
         /// Maximum concurrent outbound webhook deliveries.
         #[arg(long, default_value_t = 16)]
@@ -334,4 +339,39 @@ async fn run_bench(events: usize, concurrency: usize) -> Result<()> {
     println!("p99_ms:            {:.2}", pct(0.99));
     println!("max_ms:            {:.2}", pct(1.00));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, Commands};
+    use clap::Parser;
+
+    #[test]
+    fn allow_private_targets_reads_1_and_0_from_the_environment() {
+        // The only test that touches this variable, so setting it cannot race another test.
+        for (value, want) in [
+            ("1", true),
+            ("true", true),
+            ("yes", true),
+            ("0", false),
+            ("false", false),
+        ] {
+            std::env::set_var("HOOKRELAY_ALLOW_PRIVATE_TARGETS", value);
+            let parsed = Cli::try_parse_from(["hookrelay", "serve"]);
+            std::env::remove_var("HOOKRELAY_ALLOW_PRIVATE_TARGETS");
+            let cli =
+                parsed.unwrap_or_else(|e| panic!("HOOKRELAY_ALLOW_PRIVATE_TARGETS={value}: {e}"));
+            let Commands::Serve {
+                allow_private_targets,
+                ..
+            } = cli.command
+            else {
+                panic!("expected the serve command");
+            };
+            assert_eq!(
+                allow_private_targets, want,
+                "HOOKRELAY_ALLOW_PRIVATE_TARGETS={value}"
+            );
+        }
+    }
 }

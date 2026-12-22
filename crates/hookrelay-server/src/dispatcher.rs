@@ -1,6 +1,8 @@
 //! Async Tokio delivery worker pool with circuit breakers, token-bucket rate limiting,
 //! `Retry-After` handling, dead-letter routing, and graceful shutdown.
 
+use std::error::Error as _;
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +13,8 @@ use hookrelay_core::backoff::{parse_retry_after, BackoffPolicy};
 use hookrelay_core::circuit::{CircuitBreaker, CircuitConfig, TokenBucket};
 use hookrelay_core::models::DeliveryStatus;
 use hookrelay_core::signing::{sign_header, SIGNATURE_HEADER};
+use hookrelay_core::ssrf::is_blocked_ip;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -35,6 +39,9 @@ pub struct DispatcherConfig {
     pub backoff: BackoffPolicy,
     /// Circuit breaker settings per endpoint.
     pub circuit: CircuitConfig,
+    /// Connect to loopback and private addresses (local development and tests only).
+    /// When `false`, every address a webhook host resolves to is checked before connecting.
+    pub allow_private_targets: bool,
 }
 
 impl Default for DispatcherConfig {
@@ -47,8 +54,48 @@ impl Default for DispatcherConfig {
             request_timeout: Duration::from_secs(10),
             backoff: BackoffPolicy::default(),
             circuit: CircuitConfig::default(),
+            allow_private_targets: false,
         }
     }
+}
+
+/// Resolves webhook hosts and drops loopback, private, link-local and metadata addresses.
+///
+/// The URL check at registration only sees the name. A public name can point at
+/// `127.0.0.1` or `169.254.169.254`, or be changed to do so later, so the addresses are
+/// checked again here, at the moment of connecting.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PublicOnlyResolver;
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let public: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|addr| !is_blocked_ip(addr.ip()))
+                .collect();
+            if public.is_empty() {
+                return Err(
+                    format!("`{host}` resolves only to addresses blocked by SSRF policy").into(),
+                );
+            }
+            let addrs: Addrs = Box::new(public.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// `err` and its sources, so a blocked address shows up in `last_error`.
+fn error_chain(err: &reqwest::Error) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    msg
 }
 
 /// Coordinates leased webhook deliveries with per-endpoint reliability controls.
@@ -72,11 +119,14 @@ impl Dispatcher {
         metrics: Arc<Metrics>,
         cfg: DispatcherConfig,
     ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(cfg.request_timeout)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("hookrelay/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+            .user_agent(concat!("hookrelay/", env!("CARGO_PKG_VERSION")));
+        if !cfg.allow_private_targets {
+            builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
+        }
+        let client = builder.build()?;
         Ok(Self {
             store,
             client,
@@ -262,7 +312,7 @@ impl Dispatcher {
                     .await;
             }
             Err(err) => {
-                let msg = err.to_string();
+                let msg = error_chain(&err);
                 self.handle_failure(&job, attempt_no, None, latency_ms, &msg, None)
                     .await;
             }

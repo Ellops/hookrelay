@@ -63,7 +63,7 @@ async fn receiver(status: StatusCode) -> (String, Arc<AtomicU32>) {
     (url, hits)
 }
 
-fn start(store: &Store) -> watch::Sender<bool> {
+fn start(store: &Store, allow_private_targets: bool) -> watch::Sender<bool> {
     let dispatcher = Dispatcher::new(
         store.clone(),
         Arc::new(Metrics::new()),
@@ -75,6 +75,7 @@ fn start(store: &Store) -> watch::Sender<bool> {
                 max_delay_secs: 2,
                 max_attempts: 50,
             },
+            allow_private_targets,
             ..DispatcherConfig::default()
         },
     )
@@ -103,7 +104,7 @@ fn a_burst_above_the_rate_limit_is_delivered_without_hanging() {
             .create_endpoint(&url, None, &["t".to_string()], "whsec_test", 20.0)
             .await
             .unwrap();
-        let _stop = start(&store);
+        let _stop = start(&store, true);
 
         // 60 events at 20 per second: 20 go at once, the rest are deferred and retried.
         for i in 0..60 {
@@ -117,5 +118,54 @@ fn a_burst_above_the_rate_limit_is_delivered_without_hanging() {
             got, 60,
             "every event should be delivered once the rate allows it"
         );
+    });
+}
+
+#[test]
+fn names_that_resolve_to_private_addresses_are_not_contacted() {
+    run_with_deadline(30, || async {
+        let mut dispatchers = Vec::new();
+        for allow_private in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = format!("sqlite://{}", tmp.path().join("dns.sqlite").display());
+            let store = Store::connect(&db, 4).await.unwrap();
+            let (url, hits) = receiver(StatusCode::OK).await;
+            // As if the name had pointed at a public address when the endpoint was registered.
+            let url = url.replace("127.0.0.1", "localhost");
+            let ep = store
+                .create_endpoint(&url, None, &["t".to_string()], "whsec_test", 20.0)
+                .await
+                .unwrap();
+            dispatchers.push(start(&store, allow_private));
+            store.ingest_event("t", "{}", None).await.unwrap();
+
+            if allow_private {
+                let got = wait_for(&hits, 1, Duration::from_secs(10)).await;
+                assert_eq!(
+                    got, 1,
+                    "control: with private targets allowed, localhost is reached"
+                );
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let delivery = loop {
+                let list = store.list_deliveries(None, Some(ep.id), 10).await.unwrap();
+                if let Some(d) = list.into_iter().find(|d| d.attempts > 0) {
+                    break d;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no delivery attempt was recorded"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                0,
+                "127.0.0.1 must not be contacted"
+            );
+            let err = delivery.last_error.unwrap_or_default();
+            assert!(err.contains("blocked by SSRF policy"), "last_error: {err}");
+        }
     });
 }

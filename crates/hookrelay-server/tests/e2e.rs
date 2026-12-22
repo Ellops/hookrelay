@@ -193,6 +193,7 @@ async fn retry_after_idempotency_dlq_replay_and_metrics_end_to_end() {
         store.clone(),
         metrics.clone(),
         DispatcherConfig {
+            allow_private_targets: true,
             concurrency: 4,
             poll_interval: Duration::from_millis(20),
             backoff: BackoffPolicy {
@@ -293,6 +294,7 @@ async fn permanent_failure_routes_to_dlq_and_replay_succeeds() {
         store.clone(),
         metrics.clone(),
         DispatcherConfig {
+            allow_private_targets: true,
             concurrency: 2,
             poll_interval: Duration::from_millis(20),
             backoff: BackoffPolicy {
@@ -350,6 +352,7 @@ async fn permanent_failure_routes_to_dlq_and_replay_succeeds() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn dual_secret_rotation_verifies_with_old_and_new_secret() {
     let tmp = tempfile::tempdir().unwrap();
     let db_url = format!("sqlite://{}", tmp.path().join("rotate.sqlite").display());
@@ -433,6 +436,7 @@ async fn dual_secret_rotation_verifies_with_old_and_new_secret() {
         store.clone(),
         metrics,
         DispatcherConfig {
+            allow_private_targets: true,
             concurrency: 2,
             poll_interval: Duration::from_millis(20),
             ..DispatcherConfig::default()

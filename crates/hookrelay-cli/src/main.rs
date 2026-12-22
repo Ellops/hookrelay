@@ -121,6 +121,7 @@ async fn main() -> Result<()> {
                         max_attempts,
                         ..BackoffPolicy::default()
                     },
+                    allow_private_targets,
                     ..DispatcherConfig::default()
                 },
             )?;
@@ -260,6 +261,8 @@ async fn run_bench(events: usize, concurrency: usize) -> Result<()> {
             batch_size: concurrency.max(64),
             poll_interval: Duration::from_millis(5),
             request_timeout: Duration::from_secs(5),
+            // The benchmark receiver listens on loopback.
+            allow_private_targets: true,
             circuit: CircuitConfig {
                 failure_threshold: 100,
                 cooldown: Duration::from_secs(1),

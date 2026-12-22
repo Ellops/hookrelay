@@ -2,6 +2,10 @@
 //!
 //! Blocks non-HTTP(S) schemes, embedded credentials, loopback, private RFC1918,
 //! link-local/cloud metadata (`169.254.169.254`), unspecified, and multicast literals.
+//!
+//! Registration only sees the name, and a public name can still resolve to a private
+//! address. The dispatcher therefore checks every resolved address again with
+//! [`is_blocked_ip`] before it connects.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -47,7 +51,11 @@ pub fn validate_target_url(raw: &str, allow_private_targets: bool) -> Result<Url
     if !allow_private_targets {
         match host {
             Host::Domain(domain) => {
-                let lower = domain.to_ascii_lowercase();
+                // `localhost.` and `localhost` are the same name to DNS.
+                let lower = domain
+                    .strip_suffix('.')
+                    .unwrap_or(domain)
+                    .to_ascii_lowercase();
                 #[allow(clippy::case_sensitive_file_extension_comparisons)]
                 if lower == "localhost"
                     || lower.ends_with(".localhost")
@@ -129,6 +137,12 @@ mod tests {
             "http://[::ffff:127.0.0.1]/hook",
             "http://[fe80::1]/hook",
             "http://metadata.google.internal/computeMetadata/v1/",
+            "http://localhost./hook",
+            "http://LOCALHOST./hook",
+            "http://api.localhost./hook",
+            "http://printer.local./hook",
+            "http://db.internal./hook",
+            "http://metadata.google.internal./computeMetadata/v1/",
             "file:///etc/passwd",
             "https://user:pass@example.com/hook",
         ];

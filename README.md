@@ -94,7 +94,7 @@ Covers unit tests, `proptest` signature tamper & backoff bounds properties, SSRF
 ## Limits
 
 - **Single-node SQLite backend:** `write_guard` prevents `SQLITE_BUSY` inside one process. Multi-replica horizontal scaling would require migrating the store trait to PostgreSQL (`FOR UPDATE SKIP LOCKED`).
-- **DNS-time SSRF validation:** `validate_target_url` blocks private/loopback/metadata IP literals and `.local`/`.internal` hostnames at endpoint registration time, but does not yet pin DNS resolution inside the `reqwest` connector against DNS rebinding.
+- **SSRF checks and proxies:** registration rejects private, loopback and metadata IP literals and `localhost`/`.local`/`.internal` names, and the dispatcher checks every address a host resolves to before connecting, so a public name that points (or is later pointed) at `127.0.0.1` or `169.254.169.254` is refused. If outbound traffic goes through an HTTP proxy (`HTTP_PROXY`/`HTTPS_PROXY`), the proxy resolves the names instead, and the check has to happen there.
 - **Exact event-type matching:** Subscriptions support exact names and `"*"` (wildcard prefix patterns like `order.*` are not yet expanded).
 - **Plaintext secrets at rest:** Signing secrets are stored in SQLite so the server can compute HMAC tags; encrypt the DB volume or back secrets with KMS in regulated deployments.
 - **At-least-once delivery:** If the process crashes after an HTTP 2xx response arrives and before the SQLite commit completes, the expired lease will re-deliver the event. Receivers should deduplicate using `X-HookRelay-Delivery-Id`.

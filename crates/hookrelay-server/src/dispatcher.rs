@@ -1,0 +1,323 @@
+//! Async Tokio delivery worker pool with circuit breakers, token-bucket rate limiting,
+//! `Retry-After` handling, dead-letter routing, and graceful shutdown.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{Duration as ChronoDuration, Utc};
+use dashmap::DashMap;
+use hookrelay_core::backoff::{parse_retry_after, BackoffPolicy};
+use hookrelay_core::circuit::{CircuitBreaker, CircuitConfig, TokenBucket};
+use hookrelay_core::models::DeliveryStatus;
+use hookrelay_core::signing::{sign_header, SIGNATURE_HEADER};
+use tokio::sync::{watch, Semaphore};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::db::{ClaimedDelivery, Store};
+use crate::metrics::Metrics;
+
+/// Runtime tuning for [`Dispatcher`].
+#[derive(Debug, Clone)]
+pub struct DispatcherConfig {
+    /// Maximum concurrent outbound HTTP deliveries.
+    pub concurrency: usize,
+    /// Maximum batch leased per poll tick.
+    pub batch_size: usize,
+    /// Lease duration in seconds while a delivery is in flight.
+    pub lease_secs: i64,
+    /// Poll interval when queue is idle.
+    pub poll_interval: Duration,
+    /// Per-request HTTP timeout.
+    pub request_timeout: Duration,
+    /// Retry schedule and max attempts.
+    pub backoff: BackoffPolicy,
+    /// Circuit breaker settings per endpoint.
+    pub circuit: CircuitConfig,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: 16,
+            batch_size: 64,
+            lease_secs: 30,
+            poll_interval: Duration::from_millis(25),
+            request_timeout: Duration::from_secs(10),
+            backoff: BackoffPolicy::default(),
+            circuit: CircuitConfig::default(),
+        }
+    }
+}
+
+/// Coordinates leased webhook deliveries with per-endpoint reliability controls.
+#[derive(Clone)]
+pub struct Dispatcher {
+    store: Store,
+    client: reqwest::Client,
+    metrics: Arc<Metrics>,
+    cfg: DispatcherConfig,
+    breakers: Arc<DashMap<Uuid, CircuitBreaker>>,
+    buckets: Arc<DashMap<Uuid, TokenBucket>>,
+}
+
+impl Dispatcher {
+    /// Constructs a new [`Dispatcher`].
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client fails to initialize.
+    pub fn new(
+        store: Store,
+        metrics: Arc<Metrics>,
+        cfg: DispatcherConfig,
+    ) -> Result<Self, reqwest::Error> {
+        let client = reqwest::Client::builder()
+            .timeout(cfg.request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("hookrelay/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            store,
+            client,
+            metrics,
+            cfg,
+            breakers: Arc::new(DashMap::new()),
+            buckets: Arc::new(DashMap::new()),
+        })
+    }
+
+    /// Runs the poll-and-dispatch loop until `shutdown` flips to `true`, then drains in-flight tasks.
+    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) {
+        let sem = Arc::new(Semaphore::new(self.cfg.concurrency.max(1)));
+        let mut in_flight: JoinSet<()> = JoinSet::new();
+
+        loop {
+            // Reap finished background delivery tasks.
+            while let Some(res) = in_flight.try_join_next() {
+                if let Err(err) = res {
+                    tracing::warn!(error = %err, "delivery worker task panicked");
+                }
+            }
+
+            if *shutdown.borrow() {
+                break;
+            }
+
+            let available = sem.available_permits();
+            if available == 0 {
+                tokio::select! {
+                    () = tokio::time::sleep(self.cfg.poll_interval) => {}
+                    _ = shutdown.changed() => {}
+                }
+                continue;
+            }
+
+            let take = available.min(self.cfg.batch_size);
+            match self
+                .store
+                .claim_due_deliveries(take, self.cfg.lease_secs, Utc::now())
+                .await
+            {
+                Ok(batch) if batch.is_empty() => {
+                    tokio::select! {
+                        () = tokio::time::sleep(self.cfg.poll_interval) => {}
+                        _ = shutdown.changed() => {}
+                    }
+                }
+                Ok(batch) => {
+                    for job in batch {
+                        let Ok(permit) = sem.clone().acquire_owned().await else {
+                            break;
+                        };
+                        let disp = self.clone();
+                        in_flight.spawn(async move {
+                            let _permit = permit;
+                            disp.execute_one(job).await;
+                        });
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to claim due deliveries");
+                    tokio::select! {
+                        () = tokio::time::sleep(self.cfg.poll_interval) => {}
+                        _ = shutdown.changed() => {}
+                    }
+                }
+            }
+        }
+
+        // Graceful drain of in-flight HTTP attempts.
+        while let Some(res) = in_flight.join_next().await {
+            if let Err(err) = res {
+                tracing::warn!(error = %err, "delivery worker task failed during shutdown drain");
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn execute_one(&self, job: ClaimedDelivery) {
+        let now_instant = Instant::now();
+
+        // Check per-endpoint circuit breaker before touching the network.
+        {
+            let mut entry = self
+                .breakers
+                .entry(job.endpoint_id)
+                .or_insert_with(|| CircuitBreaker::new(self.cfg.circuit));
+            if !entry.allow(now_instant) {
+                let defer_secs =
+                    i64::try_from(self.cfg.circuit.cooldown.as_secs().max(1)).unwrap_or(1);
+                let _ = self
+                    .store
+                    .defer_delivery(
+                        job.id,
+                        Utc::now() + ChronoDuration::seconds(defer_secs),
+                        "circuit open",
+                    )
+                    .await;
+                return;
+            }
+        }
+
+        // Check per-endpoint token bucket.
+        {
+            let mut bucket = self.buckets.entry(job.endpoint_id).or_insert_with(|| {
+                TokenBucket::new(job.rate_limit_rps, job.rate_limit_rps.max(1.0), now_instant)
+            });
+            if !bucket.try_acquire(now_instant) {
+                self.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+                let _ = self
+                    .store
+                    .defer_delivery(
+                        job.id,
+                        Utc::now() + ChronoDuration::milliseconds(200),
+                        "rate limited",
+                    )
+                    .await;
+                return;
+            }
+        }
+
+        let attempt_no = job.attempts_done.saturating_add(1);
+        let ts = Utc::now().timestamp();
+        let sig = sign_header(
+            job.primary_secret.as_bytes(),
+            job.secondary_secret.as_deref().map(str::as_bytes),
+            ts,
+            job.payload_json.as_bytes(),
+        );
+
+        let started = Instant::now();
+        let resp = self
+            .client
+            .post(&job.url)
+            .header("content-type", "application/json")
+            .header(SIGNATURE_HEADER, sig)
+            .header("x-hookrelay-event", &job.event_type)
+            .header("x-hookrelay-event-id", job.event_id.to_string())
+            .header("x-hookrelay-delivery-id", job.id.to_string())
+            .header("x-hookrelay-attempt", attempt_no.to_string())
+            .body(job.payload_json.clone())
+            .send()
+            .await;
+
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.metrics.observe_latency_ms(latency_ms);
+
+        let now = Utc::now();
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                let code = r.status().as_u16();
+                if let Some(mut cb) = self.breakers.get_mut(&job.endpoint_id) {
+                    cb.record_success();
+                }
+                self.metrics.deliveries_ok.fetch_add(1, Ordering::Relaxed);
+                if let Err(err) = self
+                    .store
+                    .record_attempt(
+                        job.id,
+                        attempt_no,
+                        Some(code),
+                        latency_ms,
+                        None,
+                        DeliveryStatus::Delivered,
+                        now,
+                    )
+                    .await
+                {
+                    tracing::error!(delivery = %job.id, error = %err, "failed to persist delivery success");
+                }
+            }
+            Ok(r) => {
+                let code = r.status().as_u16();
+                let retry_after = r
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| parse_retry_after(s, now));
+                let msg = format!("HTTP {code}");
+                self.handle_failure(&job, attempt_no, Some(code), latency_ms, &msg, retry_after)
+                    .await;
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.handle_failure(&job, attempt_no, None, latency_ms, &msg, None)
+                    .await;
+            }
+        }
+    }
+
+    async fn handle_failure(
+        &self,
+        job: &ClaimedDelivery,
+        attempt_no: u32,
+        status_code: Option<u16>,
+        latency_ms: u64,
+        error_msg: &str,
+        retry_after_secs: Option<u64>,
+    ) {
+        if let Some(mut cb) = self.breakers.get_mut(&job.endpoint_id) {
+            if cb.record_failure(Instant::now()) {
+                self.metrics.circuit_opens.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let now = Utc::now();
+        let (next_status, next_attempt_at) = if self.cfg.backoff.should_dead_letter(attempt_no) {
+            self.metrics.deliveries_dlq.fetch_add(1, Ordering::Relaxed);
+            (DeliveryStatus::DeadLetter, now)
+        } else {
+            self.metrics
+                .deliveries_retried
+                .fetch_add(1, Ordering::Relaxed);
+            let (hi, lo) = job.id.as_u64_pair();
+            let seed = hi ^ lo;
+            let delay = self
+                .cfg
+                .backoff
+                .delay_secs(attempt_no, seed, retry_after_secs);
+            let delay_i64 = i64::try_from(delay).unwrap_or(60);
+            (
+                DeliveryStatus::Pending,
+                now + ChronoDuration::seconds(delay_i64),
+            )
+        };
+
+        if let Err(err) = self
+            .store
+            .record_attempt(
+                job.id,
+                attempt_no,
+                status_code,
+                latency_ms,
+                Some(error_msg),
+                next_status,
+                next_attempt_at,
+            )
+            .await
+        {
+            tracing::error!(delivery = %job.id, error = %err, "failed to persist delivery failure");
+        }
+    }
+}

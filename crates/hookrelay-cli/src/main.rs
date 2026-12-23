@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -50,8 +50,8 @@ enum Commands {
             default_value = "sqlite://hookrelay.sqlite"
         )]
         database_url: String,
-        /// Optional Bearer API token required on `/v1/*` routes.
-        #[arg(long, env = "HOOKRELAY_API_KEY")]
+        /// Bearer token required on `/v1/*` routes. Optional only on a loopback address.
+        #[arg(long, env = "HOOKRELAY_API_KEY", hide_env_values = true)]
         api_key: Option<String>,
         /// Allow loopback/private webhook target URLs (for local development only).
         /// The variable takes 1/0, true/false, yes/no or on/off.
@@ -94,6 +94,24 @@ enum Commands {
     },
 }
 
+/// Refuses settings that would leave the API open to other machines.
+///
+/// Anyone who can call `/v1/*` can read payloads and make the server send requests, so
+/// running without a key is accepted only on loopback. A blank key is refused everywhere:
+/// it usually means that a variable was not filled in.
+fn check_api_key(bind: SocketAddr, api_key: Option<&str>) -> Result<()> {
+    match api_key {
+        Some(key) if key.trim().is_empty() => {
+            bail!("the API key is empty: set HOOKRELAY_API_KEY (or --api-key) to a secret value")
+        }
+        None if !bind.ip().is_loopback() => bail!(
+            "refusing to listen on {bind} without an API key: set HOOKRELAY_API_KEY \
+             (or --api-key), or bind to 127.0.0.1"
+        ),
+        _ => Ok(()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -113,6 +131,7 @@ async fn main() -> Result<()> {
             concurrency,
             max_attempts,
         } => {
+            check_api_key(bind, api_key.as_deref())?;
             let store = Store::connect(&database_url, 8)
                 .await
                 .context("connect SQLite store")?;
@@ -343,8 +362,31 @@ async fn run_bench(events: usize, concurrency: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Commands};
+    use super::{check_api_key, Cli, Commands};
     use clap::Parser;
+
+    #[test]
+    fn an_api_key_is_required_beyond_loopback() {
+        for bind in ["127.0.0.1:8080", "[::1]:8080"] {
+            let addr = bind.parse().unwrap();
+            assert!(check_api_key(addr, None).is_ok(), "{bind} without a key");
+            assert!(check_api_key(addr, Some("k")).is_ok(), "{bind} with a key");
+        }
+        for bind in ["0.0.0.0:8080", "[::]:8080", "192.168.0.10:8080"] {
+            let addr = bind.parse().unwrap();
+            assert!(check_api_key(addr, None).is_err(), "{bind} without a key");
+            assert!(check_api_key(addr, Some("k")).is_ok(), "{bind} with a key");
+        }
+        for bind in ["127.0.0.1:8080", "0.0.0.0:8080"] {
+            for blank in ["", "  "] {
+                let addr = bind.parse().unwrap();
+                assert!(
+                    check_api_key(addr, Some(blank)).is_err(),
+                    "{bind} {blank:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn allow_private_targets_reads_1_and_0_from_the_environment() {

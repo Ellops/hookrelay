@@ -59,8 +59,14 @@ hookrelay verify-sig --secret whsec_... --header "t=...,v1=..." --payload-file b
 
 ```bash
 docker build -t hookrelay .
+
+# Keep this key: every /v1/* request needs it.
+export HOOKRELAY_API_KEY=$(openssl rand -hex 32)
+echo "$HOOKRELAY_API_KEY"
 docker run -d --name hookrelay -p 127.0.0.1:8080:8080 -v hookrelay-data:/data \
-  -e HOOKRELAY_API_KEY="$(openssl rand -hex 32)" hookrelay
+  -e HOOKRELAY_API_KEY hookrelay
+
+curl -s http://127.0.0.1:8080/v1/endpoints -H "Authorization: Bearer $HOOKRELAY_API_KEY"
 ```
 
 The container runs as an ordinary user (uid 10001), keeps its database in `/data`, and does not start without an API key. `docker stop` lets deliveries in progress finish; a delivery can take up to 10 s, so add `-t 15` if you want to wait for all of them. If you mount a host folder instead of a volume, it must be writable by uid 10001. CI builds this image and runs [`scripts/docker-smoke.sh`](scripts/docker-smoke.sh) on it.
@@ -106,14 +112,16 @@ Both receivers and the Rust code are tested against the same 20 headers in [`vec
 
 ## Measured Performance
 
-Measured on Windows 11 (AMD64), Ryzen 3 3200G, on 2026-12-22 with `hookrelay bench`: loopback HTTP, SQLite WAL persistence, and every signature verified by the receiver. Each figure is the median of 5 runs. The bench ingests events one at a time and sets the endpoint's rate limit to 100,000/s, so the rate is set by SQLite commits (about 1.8 ms each), not by the dispatcher, and latency runs from ingest to receipt. Other load on the PC moves the rate a lot: single runs on the same day ranged from about 380/s to 570/s. Full before/after analysis is in [`bench/results.md`](bench/results.md).
+Measured on Windows 11 (AMD64), Ryzen 3 3200G, on 2026-12-23 with `hookrelay bench`: loopback HTTP, SQLite WAL persistence, and every signature verified by the receiver. Each figure is the median of 7 runs. The bench ingests events one at a time and sets the endpoint's rate limit to 100,000/s, so the rate is set by SQLite commits (about 2 ms each), not by the dispatcher, and latency runs from ingest to receipt. Other load on the PC moves the rate a lot: on 2026-12-22, single runs ranged from about 380/s to 570/s. Full before/after analysis is in [`bench/results.md`](bench/results.md).
 
 | Events | Concurrency | HMAC Verified | Total Time | Deliveries/s | p50 | p95 | p99 | Max |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 16 | 1,000 / 1,000 | 1,783.7 ms | **560.6/s** | **3.89 ms** | 11.43 ms | 22.79 ms | 37.98 ms |
-| 2,000 | 32 | 2,000 / 2,000 | 3,633.5 ms | **550.4/s** | **3.93 ms** | 9.81 ms | 15.13 ms | 28.94 ms |
+| 1,000 | 16 | 1,000 / 1,000 | 1,981.3 ms | **504.7/s** | **4.35 ms** | 11.46 ms | 15.02 ms | 31.49 ms |
+| 2,000 | 32 | 2,000 / 2,000 | 4,054.8 ms | **493.2/s** | **4.37 ms** | 7.35 ms | 14.95 ms | 27.75 ms |
 
-Serializing SQLite writes with an in-process `write_guard` removed the `SQLITE_BUSY` errors found in the first benchmark run (414 "database is locked" errors in one 2,000-event run of the prototype). Re-measured against that prototype on the same day, throughput went from `331.8/s` to `550.4/s` and `p50` latency from `1,639.67 ms` to `3.93 ms`.
+The two indexes behind the retention cleanup cost about 5% of this rate: the version without them gave `533.3/s` and `519.6/s` in the same session.
+
+Serializing SQLite writes with an in-process `write_guard` removed the `SQLITE_BUSY` errors found in the first benchmark run (414 "database is locked" errors in one 2,000-event run of the prototype). Measured against that prototype on 2026-12-22 (the chart above), throughput went from `331.8/s` to `550.4/s` and `p50` latency from `1,639.67 ms` to `3.93 ms`.
 
 ## Verification
 

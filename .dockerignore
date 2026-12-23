@@ -1,0 +1,5 @@
+# The image needs only the manifests and the crates.
+*
+!Cargo.toml
+!Cargo.lock
+!crates

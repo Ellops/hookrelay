@@ -55,6 +55,18 @@ curl -s -X POST http://127.0.0.1:8080/v1/endpoints/<id>/rotate-secret \
 hookrelay verify-sig --secret whsec_... --header "t=...,v1=..." --payload-file body.json
 ```
 
+## Run with Docker
+
+```bash
+docker build -t hookrelay .
+docker run -d --name hookrelay -p 127.0.0.1:8080:8080 -v hookrelay-data:/data \
+  -e HOOKRELAY_API_KEY="$(openssl rand -hex 32)" hookrelay
+```
+
+The container runs as an ordinary user (uid 10001), keeps its database in `/data`, and does not start without an API key. `docker stop` lets deliveries in progress finish; a delivery can take up to 10 s, so add `-t 15` if you want to wait for all of them. If you mount a host folder instead of a volume, it must be writable by uid 10001. CI builds this image and runs [`scripts/docker-smoke.sh`](scripts/docker-smoke.sh) on it.
+
+To accept connections from other machines, put a TLS proxy in front: hookrelay speaks plain HTTP, so the key would cross the network unencrypted. `/health` and `/metrics` do not ask for the key.
+
 ## REST API
 
 | Method | Path | Description |

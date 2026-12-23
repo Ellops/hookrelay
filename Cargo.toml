@@ -6,7 +6,7 @@ members = ["crates/hookrelay-core", "crates/hookrelay-server", "crates/hookrelay
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.89"
 authors = ["Ewerton Vasconcelos Lopes <81588048+Ellops@users.noreply.github.com>"]
 
 [workspace.lints.rust]

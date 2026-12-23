@@ -24,3 +24,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t hookrelay:ci .
+      - name: Run and check
+        run: bash scripts/docker-smoke.sh hookrelay:ci

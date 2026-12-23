@@ -1,0 +1,4 @@
+# sqlx stores a checksum of each migration in the database and refuses to start if it
+# changes. Windows line endings would give the same file another checksum.
+*.sql text eol=lf
+*.sh text eol=lf

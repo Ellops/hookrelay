@@ -67,12 +67,24 @@ The container runs as an ordinary user (uid 10001), keeps its database in `/data
 
 To accept connections from other machines, put a TLS proxy in front: hookrelay speaks plain HTTP, so the key would cross the network unencrypted. `/health` and `/metrics` do not ask for the key.
 
+## Settings
+
+| Flag | Variable | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `--bind` | `HOOKRELAY_BIND` | `127.0.0.1:8080` | Address to listen on. |
+| `--database-url` | `HOOKRELAY_DATABASE_URL` | `sqlite://hookrelay.sqlite` | SQLite file, created if missing. |
+| `--api-key` | `HOOKRELAY_API_KEY` | none | Bearer token for `/v1/*`. Required unless `--bind` is a loopback address. |
+| `--retention-days` | `HOOKRELAY_RETENTION_DAYS` | `30` | Days to keep an event after all its deliveries succeeded. `0` keeps everything. |
+| `--allow-private-targets` | `HOOKRELAY_ALLOW_PRIVATE_TARGETS` | off | Allow webhook URLs on loopback and private addresses (development only). |
+| `--concurrency` | | `16` | Deliveries in progress at the same time. |
+| `--max-attempts` | | `6` | Attempts before a delivery goes to the dead-letter queue. |
+
 ## REST API
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/health` | Liveness check (`status`, `version`). |
-| `GET` | `/metrics` | Prometheus text exposition (`hookrelay_events_ingested_total`, `hookrelay_deliveries_total`, `hookrelay_circuit_open_total`, `hookrelay_rate_limited_total`, latency histogram). |
+| `GET` | `/metrics` | Prometheus text exposition (`hookrelay_events_ingested_total`, `hookrelay_deliveries_total`, `hookrelay_circuit_open_total`, `hookrelay_rate_limited_total`, `hookrelay_events_purged_total`, latency histogram). |
 | `POST` / `GET` | `/v1/endpoints` | Register or list endpoints (secrets never returned on `GET`). |
 | `GET` / `PATCH` / `DELETE` | `/v1/endpoints/{id}` | Inspect, update (`description`, `event_types`, `enabled`, `rate_limit_rps`), or delete. Disabling pauses the endpoint's deliveries, retries included; they resume when it is enabled again. |
 | `POST` | `/v1/endpoints/{id}/rotate-secret` | Rotate signing secret (`keep_previous` emits dual `v1=` tags). |
@@ -101,12 +113,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Covers unit tests, `proptest` signature tamper & backoff bounds properties, SSRF blocking (including names that resolve to private addresses), `Retry-After` retries, dual-secret rotation, idempotent event deduplication, DLQ routing & bulk replay, Prometheus metric output, a burst above an endpoint's rate limit, a rate limit changed with `PATCH`, and pausing a disabled endpoint. The delivery tests run the server with a deadline, so a hang fails the test instead of blocking `cargo test`.
+Covers unit tests, `proptest` signature tamper & backoff bounds properties, SSRF blocking (including names that resolve to private addresses), `Retry-After` retries, dual-secret rotation, idempotent event deduplication, DLQ routing & bulk replay, Prometheus metric output, a burst above an endpoint's rate limit, a rate limit changed with `PATCH`, pausing a disabled endpoint, what the retention cleanup deletes and keeps, a clean stop on SIGTERM (Unix), and the signature vectors shared with the example receivers. The delivery tests run the server with a deadline, so a hang fails the test instead of blocking `cargo test`.
 
 ## Limits
 
 - **Single-node SQLite backend:** `write_guard` prevents `SQLITE_BUSY` inside one process. Multi-replica horizontal scaling would require migrating the store trait to PostgreSQL (`FOR UPDATE SKIP LOCKED`).
 - **SSRF checks and proxies:** registration rejects private, loopback and metadata IP literals and `localhost`/`.local`/`.internal` names, and the dispatcher checks every address a host resolves to before connecting, so a public name that points (or is later pointed) at `127.0.0.1` or `169.254.169.254` is refused. If outbound traffic goes through an HTTP proxy (`HTTP_PROXY`/`HTTPS_PROXY`), the proxy resolves the names instead, and the check has to happen there.
+- **Retention:** a cleanup runs at start-up and every hour. It deletes events older than `--retention-days` whose deliveries all succeeded (or that had no subscriber), together with their attempts and idempotency key, so a key sent again after that counts as a new event. Events with a waiting or dead-letter delivery are kept until you replay them or delete the endpoint. SQLite reuses the freed space but does not shrink the file; `VACUUM` does.
 - **Exact event-type matching:** Subscriptions support exact names and `"*"` (wildcard prefix patterns like `order.*` are not yet expanded).
 - **Plaintext secrets at rest:** Signing secrets are stored in SQLite so the server can compute HMAC tags; encrypt the DB volume or back secrets with KMS in regulated deployments.
 - **At-least-once delivery:** If the process crashes after an HTTP 2xx response arrives and before the SQLite commit completes, the expired lease will re-deliver the event. Receivers should deduplicate using `X-HookRelay-Delivery-Id`.

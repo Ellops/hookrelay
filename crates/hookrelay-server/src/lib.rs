@@ -6,3 +6,4 @@ pub mod api;
 pub mod db;
 pub mod dispatcher;
 pub mod metrics;
+pub mod retention;

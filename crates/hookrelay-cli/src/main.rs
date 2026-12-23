@@ -22,6 +22,7 @@ use hookrelay_server::api::{router, AppState};
 use hookrelay_server::db::Store;
 use hookrelay_server::dispatcher::{Dispatcher, DispatcherConfig};
 use hookrelay_server::metrics::Metrics;
+use hookrelay_server::retention::{run_retention, RetentionConfig};
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Mutex};
 
@@ -67,6 +68,10 @@ enum Commands {
         /// Max attempts before routing a delivery to the dead-letter queue.
         #[arg(long, default_value_t = 6)]
         max_attempts: u32,
+        /// Days to keep an event after all its deliveries succeeded; 0 keeps everything.
+        /// Events with a waiting or dead-letter delivery are always kept.
+        #[arg(long, env = "HOOKRELAY_RETENTION_DAYS", default_value_t = 30)]
+        retention_days: u16,
     },
     /// Verify an `X-HookRelay-Signature` header locally against a payload file or string.
     VerifySig {
@@ -154,6 +159,7 @@ async fn main() -> Result<()> {
             allow_private_targets,
             concurrency,
             max_attempts,
+            retention_days,
         } => {
             check_api_key(bind, api_key.as_deref())?;
             let store = Store::connect(&database_url, 8)
@@ -174,12 +180,23 @@ async fn main() -> Result<()> {
                 },
             )?;
             let app = router(AppState {
-                store,
-                metrics,
+                store: store.clone(),
+                metrics: metrics.clone(),
                 allow_private_targets,
                 api_key,
             });
             let (tx, rx) = watch::channel(false);
+            let cleanup = if retention_days == 0 {
+                tracing::info!("retention is off: events are kept forever");
+                None
+            } else {
+                tracing::info!(
+                    retention_days,
+                    "finished events are deleted after this time"
+                );
+                let cfg = RetentionConfig::days(retention_days);
+                Some(tokio::spawn(run_retention(store, metrics, cfg, rx.clone())))
+            };
             let worker = tokio::spawn(async move { dispatcher.run(rx).await });
 
             let listener = TcpListener::bind(bind).await?;
@@ -192,6 +209,9 @@ async fn main() -> Result<()> {
                 })
                 .await?;
             let _ = worker.await;
+            if let Some(cleanup) = cleanup {
+                let _ = cleanup.await;
+            }
             Ok(())
         }
         Commands::VerifySig {

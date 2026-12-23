@@ -591,6 +591,41 @@ impl Store {
         .await?;
         Ok(res.rows_affected())
     }
+
+    /// Deletes up to `limit` finished events older than `cutoff`, oldest first, with their
+    /// deliveries and attempts. Returns how many events were deleted.
+    ///
+    /// An event is finished when each of its deliveries succeeded, or when it has none.
+    /// It stays while a delivery is waiting, in flight or in the dead-letter queue, and
+    /// while a delivery finished after `cutoff` (for example, a replay of an old event).
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] on database failures.
+    pub async fn purge_finished_events(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<u64, StoreError> {
+        let _guard = self.write_guard.lock().await;
+        let cutoff = cutoff.to_rfc3339();
+        let res = sqlx::query(
+            "DELETE FROM events WHERE id IN (
+                 SELECT e.id FROM events e
+                 WHERE e.created_at < ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM deliveries d
+                       WHERE d.event_id = e.id
+                         AND (d.status <> 'delivered' OR d.updated_at >= ?))
+                 ORDER BY e.created_at
+                 LIMIT ?)",
+        )
+        .bind(&cutoff)
+        .bind(&cutoff)
+        .bind(i64::from(limit))
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
 }
 
 fn parse_endpoint_row(row: &sqlx::sqlite::SqliteRow) -> Result<EndpointView, StoreError> {

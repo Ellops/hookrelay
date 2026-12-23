@@ -23,6 +23,8 @@ pub struct Metrics {
     pub circuit_opens: AtomicU64,
     /// Deliveries throttled by a token bucket.
     pub rate_limited: AtomicU64,
+    /// Events deleted after the retention period.
+    pub events_purged: AtomicU64,
     latency_buckets: [AtomicU64; 9],
     latency_count: AtomicU64,
     latency_sum_ms: AtomicU64,
@@ -46,6 +48,7 @@ impl Metrics {
             deliveries_dlq: AtomicU64::new(0),
             circuit_opens: AtomicU64::new(0),
             rate_limited: AtomicU64::new(0),
+            events_purged: AtomicU64::new(0),
             latency_buckets: [
                 AtomicU64::new(0),
                 AtomicU64::new(0),
@@ -136,6 +139,16 @@ impl Metrics {
             out,
             "hookrelay_rate_limited_total {}",
             self.rate_limited.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "# HELP hookrelay_events_purged_total Events deleted after the retention period."
+        );
+        let _ = writeln!(out, "# TYPE hookrelay_events_purged_total counter");
+        let _ = writeln!(
+            out,
+            "hookrelay_events_purged_total {}",
+            self.events_purged.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,

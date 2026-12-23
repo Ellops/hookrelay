@@ -1,9 +1,23 @@
 //! `docker stop`, systemd and Kubernetes stop a service with SIGTERM, not Ctrl+C.
 #![cfg(unix)]
 
-use std::net::{TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// `true` once the server answers a request. An open port is not enough: it opens just
+/// before the server starts listening for the signal.
+fn answers(addr: SocketAddr) -> bool {
+    let Ok(mut conn) = TcpStream::connect(addr) else {
+        return false;
+    };
+    let mut reply = String::new();
+    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    conn.write_all(b"GET /health HTTP/1.0\r\n\r\n").is_ok()
+        && conn.read_to_string(&mut reply).is_ok()
+        && reply.contains("200 OK")
+}
 
 #[test]
 fn sigterm_shuts_the_server_down_cleanly() {
@@ -21,7 +35,7 @@ fn sigterm_shuts_the_server_down_cleanly() {
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(20);
-    while TcpStream::connect(addr).is_err() {
+    while !answers(addr) {
         assert!(Instant::now() < deadline, "the server did not start");
         std::thread::sleep(Duration::from_millis(20));
     }

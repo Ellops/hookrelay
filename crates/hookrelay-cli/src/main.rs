@@ -112,6 +112,30 @@ fn check_api_key(bind: SocketAddr, api_key: Option<&str>) -> Result<()> {
     }
 }
 
+/// Waits for Ctrl+C or, on Unix, for the SIGTERM that `docker stop`, systemd and
+/// Kubernetes send. As process 1 in a container, an unhandled SIGTERM would be ignored.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -162,7 +186,7 @@ async fn main() -> Result<()> {
             tracing::info!(%bind, "hookrelay listening");
             axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
-                    let _ = tokio::signal::ctrl_c().await;
+                    shutdown_signal().await;
                     tracing::info!("shutdown signal received, draining in-flight deliveries");
                     let _ = tx.send(true);
                 })

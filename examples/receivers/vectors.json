@@ -1,0 +1,126 @@
+{
+  "secret": "whsec_example_secret",
+  "now": 1766230000,
+  "cases": [
+    {
+      "name": "valid",
+      "header": "t=1766230000,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": true
+    },
+    {
+      "name": "valid, body is not ASCII",
+      "header": "t=1766230000,v1=fe4b3c1e18ceb12076fc97da48c3e23f34992e580e49889cdd589c98c2764564",
+      "body": "{\"nome\":\"Conceição\",\"emoji\":\"📦\"}",
+      "valid": true
+    },
+    {
+      "name": "valid, empty body",
+      "header": "t=1766230000,v1=bfb2f229dd16b46cb6a45b54e94be0ad714e4696ac1f40434afc5e495d3aee71",
+      "body": "",
+      "valid": true
+    },
+    {
+      "name": "valid during rotation, this secret first",
+      "header": "t=1766230000,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc,v1=9015fa2fc78ac3fa7cd68c73961b83125ddc0d3d5b5c99f6c995039f48482be2",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": true
+    },
+    {
+      "name": "valid during rotation, this secret second",
+      "header": "t=1766230000,v1=9015fa2fc78ac3fa7cd68c73961b83125ddc0d3d5b5c99f6c995039f48482be2,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": true
+    },
+    {
+      "name": "valid, 300 s old",
+      "header": "t=1766229700,v1=65ae867104ff5767ebbe239cf44fa386aa7e24239b599e55b75b4ad571dbf199",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": true
+    },
+    {
+      "name": "too old, 301 s",
+      "header": "t=1766229699,v1=62e159208963cbe6e83d8a8b6f8c763cbc03ef6152b97061d1d15e1ec8902048",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "too far in the future, 301 s",
+      "header": "t=1766230301,v1=e156b39011765c24ed932a0c5fda52a2e6e0077a70e7a6e74bc3ba15820ae373",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "signed with another secret",
+      "header": "t=1766230000,v1=9015fa2fc78ac3fa7cd68c73961b83125ddc0d3d5b5c99f6c995039f48482be2",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "body changed",
+      "header": "t=1766230000,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":1}",
+      "valid": false
+    },
+    {
+      "name": "body written again with spaces",
+      "header": "t=1766230000,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\": \"ord-1001\", \"cents\": 4900}",
+      "valid": false
+    },
+    {
+      "name": "timestamp changed",
+      "header": "t=1766230001,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "no timestamp",
+      "header": "v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "timestamp is not a number",
+      "header": "t=soon,v1=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "no signature",
+      "header": "t=1766230000",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "signature cut short",
+      "header": "t=1766230000,v1=059f68ec74ee8433c53fd25a6293feb0",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "signature is not hex",
+      "header": "t=1766230000,v1=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "signature is not ASCII",
+      "header": "t=1766230000,v1=éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "only an unknown version",
+      "header": "t=1766230000,v0=059f68ec74ee8433c53fd25a6293feb02f2a6294274fa202b1dc1f7021a93cbc",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    },
+    {
+      "name": "empty header",
+      "header": "",
+      "body": "{\"order_id\":\"ord-1001\",\"cents\":4900}",
+      "valid": false
+    }
+  ]
+}

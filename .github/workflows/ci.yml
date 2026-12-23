@@ -25,6 +25,16 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  receivers:
+    name: Example receivers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python
+        run: python3 -m unittest discover examples/receivers
+      - name: Node
+        run: node --test examples/receivers/receiver.test.mjs
+
   docker:
     name: Docker image
     runs-on: ubuntu-latest

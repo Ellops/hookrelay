@@ -67,6 +67,16 @@ The container runs as an ordinary user (uid 10001), keeps its database in `/data
 
 To accept connections from other machines, put a TLS proxy in front: hookrelay speaks plain HTTP, so the key would cross the network unencrypted. `/health` and `/metrics` do not ask for the key.
 
+## Receive webhooks
+
+[`examples/receivers`](examples/receivers) has a small receiver for Python ([`receiver.py`](examples/receivers/receiver.py)) and one for Node ([`receiver.mjs`](examples/receivers/receiver.mjs)). Each uses only the standard library, and the `verify` function can be copied into your own service. Three details matter in any language:
+
+- Check the signature over the **raw bytes** of the body. Parsing the JSON and writing it out again breaks it.
+- Accept the request if **any** `v1=` value matches. There are two while a secret is being rotated.
+- Refuse timestamps more than 5 minutes away from now, and compare signatures in constant time.
+
+Both receivers and the Rust code are tested against the same 20 headers in [`vectors.json`](examples/receivers/vectors.json).
+
 ## Settings
 
 | Flag | Variable | Default | Meaning |
